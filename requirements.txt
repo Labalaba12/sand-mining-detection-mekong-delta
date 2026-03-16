@@ -1,0 +1,234 @@
+"""
+evaluate_model.py — Model Evaluation Utilities
+================================================
+Author: Olaniyan Peter Oluwashina
+Paper:  Comparative Evaluation of Deep Learning Models for Sand Mining Detection
+        in the Vietnamese Mekong Delta — Remote Sensing (MDPI), under review
+
+Computes evaluation metrics for Faster R-CNN† and SSD models
+using sklearn.metrics on the full validation set.
+
+Usage:
+    python scripts/evaluate_model.py \
+        --model_path best_resnet50.pth \
+        --model_type resnet50 \
+        --data_dir augmented_dataset/ \
+        --output_dir evaluation_results/
+"""
+
+import os
+import torch
+import torch.nn as nn
+import numpy as np
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import seaborn as sns
+import argparse
+import time
+from pathlib import Path
+from torch.utils.data import DataLoader
+from torchvision import models, transforms, datasets
+from sklearn.metrics import (
+    confusion_matrix, classification_report,
+    precision_score, recall_score, f1_score,
+    accuracy_score
+)
+
+CLASS_NAMES = ['dredger', 'cluster_of_dredgers', 'others']
+
+TRANSFORM = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+])
+
+
+def load_model(model_path: str, model_type: str, num_classes: int = 3):
+    """Load a trained model from weights file."""
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+    if model_type == 'resnet50':
+        model = models.resnet50(weights=None)
+        model.fc = nn.Linear(model.fc.in_features, num_classes)
+    else:
+        raise ValueError(f"Unknown model type: {model_type}. Use 'resnet50'")
+
+    model.load_state_dict(torch.load(model_path, map_location=device))
+    model = model.to(device)
+    model.eval()
+    return model, device
+
+
+def evaluate(model, val_loader, device):
+    """
+    Run evaluation on validation set and collect predictions.
+
+    Returns:
+        true_labels: Ground truth class indices
+        pred_labels: Predicted class indices
+        confidence_scores: Per-class softmax confidence scores
+        inference_times: Per-batch inference times in seconds
+    """
+    true_labels = []
+    pred_labels = []
+    confidence_scores = {i: [] for i in range(len(CLASS_NAMES))}
+    inference_times = []
+
+    with torch.no_grad():
+        for inputs, labels in val_loader:
+            inputs = inputs.to(device)
+
+            start = time.time()
+            outputs = model(inputs)
+            elapsed = time.time() - start
+            inference_times.append(elapsed)
+
+            softmax = torch.nn.functional.softmax(outputs, dim=1)
+            _, preds = torch.max(outputs, 1)
+
+            true_labels.extend(labels.cpu().numpy())
+            pred_labels.extend(preds.cpu().numpy())
+
+            for i in range(len(labels)):
+                cls = preds[i].item()
+                confidence_scores[cls].append(
+                    softmax[i][cls].item()
+                )
+
+    return true_labels, pred_labels, confidence_scores, inference_times
+
+
+def plot_confusion_matrix(cm_norm, title, output_path, cmap='Blues'):
+    """Plot and save a normalised confusion matrix."""
+    fig, ax = plt.subplots(figsize=(7, 6))
+    im = ax.imshow(cm_norm, interpolation='nearest', cmap=cmap,
+                   vmin=0.0, vmax=0.75)
+    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    cbar.set_label('Proportion', fontsize=12)
+
+    n = len(CLASS_NAMES)
+    labels = ['Dredger', 'Cluster of\nDredgers', 'Others']
+    ax.set_xticks(np.arange(n)); ax.set_yticks(np.arange(n))
+    ax.set_xticklabels(labels); ax.set_yticklabels(labels)
+    ax.set_xticks(np.arange(n+1)-.5, minor=True)
+    ax.set_yticks(np.arange(n+1)-.5, minor=True)
+    ax.grid(which='minor', color='white', linewidth=2.0)
+    ax.tick_params(which='minor', bottom=False, left=False)
+
+    thresh = (cm_norm.max() + cm_norm.min()) / 2.0
+    for i in range(n):
+        for j in range(n):
+            v = cm_norm[i, j]
+            c = 'white' if v > thresh else 'black'
+            w = 'bold' if i == j else 'normal'
+            ax.text(j, i, f'{v:.2f}', ha='center', va='center',
+                    fontsize=13, color=c, fontweight=w)
+
+    ax.set_xlabel('Predicted Label', fontsize=13)
+    ax.set_ylabel('True Label', fontsize=13)
+    ax.set_title(title, fontsize=13, fontweight='bold', pad=12)
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300, facecolor='white')
+    plt.close()
+    print(f"Confusion matrix saved: {output_path}")
+
+
+def run_evaluation(model_path: str,
+                   model_type: str,
+                   data_dir: str,
+                   output_dir: str):
+    """Full evaluation pipeline."""
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+
+    # Load model
+    print(f"\nLoading model from {model_path}...")
+    model, device = load_model(model_path, model_type)
+    print(f"Device: {device}")
+
+    # Load validation data
+    val_dataset = datasets.ImageFolder(
+        root=os.path.join(data_dir, 'images', 'val'),
+        transform=TRANSFORM
+    )
+    val_loader = DataLoader(val_dataset, batch_size=32, shuffle=False)
+    print(f"Validation samples: {len(val_dataset)}")
+
+    # Run evaluation
+    print("\nRunning evaluation...")
+    true_labels, pred_labels, conf_scores, inf_times = evaluate(
+        model, val_loader, device
+    )
+
+    # Compute metrics
+    cm = confusion_matrix(true_labels, pred_labels)
+    cm_norm = cm.astype('float') / cm.sum(axis=1, keepdims=True)
+    report = classification_report(
+        true_labels, pred_labels,
+        target_names=CLASS_NAMES
+    )
+    precision = precision_score(true_labels, pred_labels, average='weighted')
+    recall = recall_score(true_labels, pred_labels, average='weighted')
+    f1 = f1_score(true_labels, pred_labels, average='weighted')
+    accuracy = accuracy_score(true_labels, pred_labels)
+    avg_inf_time = np.mean(inf_times) * 1000  # ms
+
+    # Print results
+    print(f"\n{'='*60}")
+    print(f"EVALUATION RESULTS — {model_type.upper()}")
+    print(f"{'='*60}")
+    print(f"\nClassification Report:")
+    print(report)
+    print(f"Overall Precision: {precision:.4f}")
+    print(f"Overall Recall:    {recall:.4f}")
+    print(f"Overall F1-Score:  {f1:.4f}")
+    print(f"Accuracy:          {accuracy:.4f}")
+    print(f"Avg Inference Time:{avg_inf_time:.2f} ms/batch")
+    print(f"\nConfidence Scores per Class:")
+    for i, cls in enumerate(CLASS_NAMES):
+        scores = conf_scores[i]
+        if scores:
+            print(f"  {cls}: {np.mean(scores):.4f}")
+
+    # Save confusion matrix figure
+    plot_confusion_matrix(
+        cm_norm,
+        f"Normalised Confusion Matrix — {model_type}",
+        os.path.join(output_dir, f"confusion_matrix_{model_type}.png")
+    )
+
+    # Save text report
+    report_path = os.path.join(output_dir, f"results_{model_type}.txt")
+    with open(report_path, 'w') as f:
+        f.write(f"Model: {model_type}\n")
+        f.write(f"Weights: {model_path}\n\n")
+        f.write(report)
+        f.write(f"\nPrecision: {precision:.4f}\n")
+        f.write(f"Recall:    {recall:.4f}\n")
+        f.write(f"F1-Score:  {f1:.4f}\n")
+        f.write(f"Accuracy:  {accuracy:.4f}\n")
+        f.write(f"Avg Inference Time: {avg_inf_time:.2f} ms/batch\n")
+    print(f"\nResults saved to {report_path}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Evaluate trained ResNet-50 or SSD model"
+    )
+    parser.add_argument("--model_path", required=True,
+                        help="Path to trained model weights (.pth)")
+    parser.add_argument("--model_type", default="resnet50",
+                        choices=["resnet50"],
+                        help="Model architecture type")
+    parser.add_argument("--data_dir", required=True,
+                        help="Dataset directory with images/val/ subdirectory")
+    parser.add_argument("--output_dir", default="evaluation_results/",
+                        help="Directory to save evaluation outputs")
+    args = parser.parse_args()
+
+    run_evaluation(
+        args.model_path,
+        args.model_type,
+        args.data_dir,
+        args.output_dir
+    )

@@ -1,0 +1,150 @@
+"""
+extract_frames.py — Frame Extraction from Google Earth Pro Screen Recordings
+=============================================================================
+Author: Olaniyan Peter Oluwashina
+Paper:  Comparative Evaluation of Deep Learning Models for Sand Mining Detection
+        in the Vietnamese Mekong Delta — Remote Sensing (MDPI), under review
+
+Usage:
+    python scripts/extract_frames.py \
+        --video_dir raw_videos/ \
+        --output_dir extracted_frames/ \
+        --interval 5
+
+Arguments:
+    --video_dir     Directory containing .mp4 screen recordings
+    --output_dir    Directory to save extracted JPEG frames
+    --interval      Extract one frame every N seconds (default: 5)
+"""
+
+import cv2
+import os
+import argparse
+from pathlib import Path
+from tqdm import tqdm
+
+
+def video_to_frames(input_video: str,
+                    output_folder: str,
+                    interval_seconds: float,
+                    start_frame_count: int) -> int:
+    """
+    Extract frames from a single video at specified time intervals.
+
+    Args:
+        input_video:        Path to input .mp4 video file
+        output_folder:      Directory to save extracted frames
+        interval_seconds:   Extract one frame every N seconds
+        start_frame_count:  Starting frame number for naming
+
+    Returns:
+        Updated frame count after processing this video
+    """
+    Path(output_folder).mkdir(parents=True, exist_ok=True)
+
+    video = cv2.VideoCapture(input_video)
+    if not video.isOpened():
+        print(f"  WARNING: Could not open {input_video}")
+        return start_frame_count
+
+    fps = video.get(cv2.CAP_PROP_FPS)
+    total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+    duration_sec = total_frames / fps if fps > 0 else 0
+
+    print(f"  {Path(input_video).name}: {fps:.1f} fps, "
+          f"{duration_sec:.0f}s, ~{int(duration_sec/interval_seconds)} frames expected")
+
+    frames_to_skip = max(1, int(fps * interval_seconds))
+
+    success, image = video.read()
+    count = 0
+    frame_count = start_frame_count
+    saved = 0
+
+    while success:
+        if count % frames_to_skip == 0:
+            frame_filename = os.path.join(
+                output_folder, f"frame_{frame_count:06d}.jpg"
+            )
+            cv2.imwrite(frame_filename, image,
+                        [cv2.IMWRITE_JPEG_QUALITY, 95])
+            frame_count += 1
+            saved += 1
+
+        success, image = video.read()
+        count += 1
+
+    video.release()
+    print(f"  → {saved} frames saved")
+    return frame_count
+
+
+def process_all_videos(video_folder: str,
+                       output_folder: str,
+                       interval_seconds: float = 5.0) -> int:
+    """
+    Process all video files in a directory.
+
+    Args:
+        video_folder:       Directory containing video files
+        output_folder:      Directory to save extracted frames
+        interval_seconds:   Extract one frame every N seconds
+
+    Returns:
+        Total number of frames extracted
+    """
+    video_extensions = {'.mp4', '.avi', '.mov', '.mkv'}
+    video_files = sorted([
+        f for f in Path(video_folder).iterdir()
+        if f.suffix.lower() in video_extensions
+    ])
+
+    if not video_files:
+        print(f"No video files found in {video_folder}")
+        print(f"Supported formats: {', '.join(video_extensions)}")
+        return 0
+
+    print(f"\nFound {len(video_files)} video file(s)")
+    print(f"Extracting one frame every {interval_seconds} seconds\n")
+
+    frame_count = 0
+    for video_path in tqdm(video_files, desc="Processing videos"):
+        frame_count = video_to_frames(
+            str(video_path),
+            output_folder,
+            interval_seconds,
+            frame_count
+        )
+
+    print(f"\n{'='*50}")
+    print(f"EXTRACTION COMPLETE")
+    print(f"Total frames extracted: {frame_count}")
+    print(f"Saved to: {output_folder}")
+    print(f"{'='*50}")
+    print(f"\nNEXT STEP:")
+    print(f"Open LabelImg and annotate frames in {output_folder}")
+    print(f"Label with classes: dredger, cluster_of_dredgers, others")
+    print(f"Save annotations in YOLO format to annotated_dataset/")
+
+    return frame_count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Extract frames from Google Earth Pro screen recordings"
+    )
+    parser.add_argument(
+        "--video_dir", type=str, required=True,
+        help="Directory containing .mp4 screen recordings"
+    )
+    parser.add_argument(
+        "--output_dir", type=str, required=True,
+        help="Directory to save extracted JPEG frames"
+    )
+    parser.add_argument(
+        "--interval", type=float, default=5.0,
+        help="Extract one frame every N seconds (default: 5)"
+    )
+    args = parser.parse_args()
+
+    process_all_videos(args.video_dir, args.output_dir, args.interval)

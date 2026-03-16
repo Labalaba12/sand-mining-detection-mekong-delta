@@ -1,0 +1,24 @@
+# YOLOv5s Dataset Configuration
+# Sand Mining Detection — Vietnamese Mekong Delta
+# Author: Olaniyan Peter Oluwashina
+# Paper: Remote Sensing (MDPI) — under review
+
+# Update 'path' to your local dataset directory
+path: /path/to/augmented_dataset
+
+train: images/train
+val: images/val
+
+# Number of classes
+nc: 3
+
+# Class names — DO NOT change order
+names:
+  - dredger
+  - cluster_of_dredgers
+  - others
+
+# Class descriptions
+# 0: dredger           — individual sand extraction vessel
+# 1: cluster_of_dredgers — two or more dredgers in close proximity
+# 2: others            — non-mining watercraft
